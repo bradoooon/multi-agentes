@@ -1,0 +1,73 @@
+# Ejecuta el sistema multiagente en GitHub Actions y abre un Pull Request con el resultado.
+# Actions → "Agentes DevSecOps" → Run workflow → escribe el requerimiento.
+name: Agentes DevSecOps
+
+on:
+  workflow_dispatch:
+    inputs:
+      requisito:
+        description: Requerimiento del Product Owner
+        required: true
+        default: "Como dueño de la tienda quiero crear cupones de descuento (porcentaje) para que los clientes los apliquen a su carrito antes de pagar. Solo un administrador puede crearlos."
+      proveedor:
+        description: Proveedor del modelo
+        type: choice
+        options: [github, mock, gemini, openai, groq, anthropic]
+        default: github
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+  models: read
+
+jobs:
+  agentes:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt bandit
+      - name: Ejecutar el sistema multiagente
+        env:
+          # El requerimiento se pasa por variable de entorno (evita inyección de scripts en el workflow)
+          REQUISITO: ${{ inputs.requisito }}
+          LLM_PROVIDER: ${{ inputs.proveedor }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        # En CI las compuertas humanas se trasladan a la revisión del PR y al environment "produccion"
+        run: python -m agents.main --requisito "$REQUISITO" --auto-approve
+      - name: Copiar el código generado a la aplicación
+        if: success()
+        run: |
+          RUN=$(ls -d runs/*/ | tail -1)
+          rsync -a --exclude '__pycache__' "$RUN/proyecto/tienda/" app/tienda/
+          rsync -a --exclude '__pycache__' "$RUN/proyecto/tests/" app/tests/
+          mkdir -p docs/agentes && cp -r "$RUN/proyecto/docs/." docs/agentes/ && cp "$RUN/REPORTE.md" docs/agentes/
+          cp "$RUN/proyecto/reports/PULL_REQUEST.md" /tmp/pr.md
+      - name: Abrir Pull Request
+        if: success()
+        env:
+          GH_TOKEN: ${{ secrets.AGENTES_PAT || secrets.GITHUB_TOKEN }}
+        run: |
+          BRANCH="agentes/run-${{ github.run_id }}"
+          git config user.name "agentes-devsecops[bot]"
+          git config user.email "agentes-devsecops@users.noreply.github.com"
+          git checkout -b "$BRANCH"
+          git add app docs/agentes
+          git commit -m "feat: cambios generados por el sistema multiagente (run ${{ github.run_id }})"
+          git push origin "$BRANCH"
+          gh pr create --title "Agentes: ${REQUISITO:0:60}" --body-file /tmp/pr.md --base main --head "$BRANCH"
+        shell: bash
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ejecucion-agentes
+          path: runs/

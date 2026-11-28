@@ -1,0 +1,44 @@
+# Generado por el Agente DevOps (opcional: Kubernetes / OpenShift)
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: tienda
+  labels: {app: tienda}
+spec:
+  replicas: 2
+  selector:
+    matchLabels: {app: tienda}
+  template:
+    metadata:
+      labels: {app: tienda}
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8000"
+    spec:
+      securityContext:
+        runAsNonRoot: true
+      containers:
+        - name: tienda
+          image: {{IMAGE}}
+          ports: [{containerPort: 8000}]
+          env:
+            - name: TIENDA_ADMIN_TOKEN
+              valueFrom: {secretKeyRef: {name: tienda-secrets, key: admin-token}}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+          resources:
+            requests: {cpu: 100m, memory: 128Mi}
+            limits: {cpu: 500m, memory: 256Mi}
+          readinessProbe:
+            httpGet: {path: /health, port: 8000}
+          livenessProbe:
+            httpGet: {path: /health, port: 8000}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: tienda
+spec:
+  selector: {app: tienda}
+  ports: [{port: 80, targetPort: 8000}]

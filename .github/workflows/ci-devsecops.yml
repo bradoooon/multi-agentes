@@ -1,0 +1,221 @@
+# Pipeline DevSecOps de la tienda en línea.
+# Plantilla mantenida por el Agente DevOps (agents/templates/ci-devsecops.yml).
+#
+#  push / pull_request
+#     │
+#     ├─ calidad-y-pruebas ─┐
+#     ├─ sast ──────────────┼─► construir-y-escanear-imagen ─► dast-staging ─► desplegar-produccion
+#     ├─ sca ───────────────┘                                                  (aprobación humana)
+#     ├─ sonarqube (opcional)
+#     └─ revision-ia (solo PR)
+name: CI-DevSecOps
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  APP_DIR: app
+  PYTHON_VERSION: "3.12"
+  IMAGE: ghcr.io/${{ github.repository }}/tienda
+
+jobs:
+  calidad-y-pruebas:
+    name: Calidad y pruebas (Pytest + cobertura)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ${{ env.APP_DIR }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+      - run: pip install -r requirements-dev.txt
+      - name: Lint (ruff)
+        run: ruff check tienda tests
+      - name: Pruebas con cobertura mínima de 80 %
+        run: pytest --cov --cov-report=xml --cov-report=term --cov-fail-under=80 --junitxml=junit.xml
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: reportes-pruebas
+          path: |
+            ${{ env.APP_DIR }}/coverage.xml
+            ${{ env.APP_DIR }}/junit.xml
+
+  pruebas-agentes:
+    name: Pruebas del sistema multiagente
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+      - run: pip install -r requirements.txt
+      - run: python -m pytest tests_agentes -q
+      - name: Demostración completa (modo mock, sin IA)
+        run: python -m agents.main --auto-approve
+
+  sast:
+    name: SAST (Semgrep + Bandit)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - run: pip install semgrep bandit
+      - name: Semgrep (OWASP Top 10, Python, secretos)
+        run: |
+          semgrep scan --config p/python --config p/owasp-top-ten --config p/secrets \
+            --sarif --output semgrep.sarif --error --severity ERROR ${{ env.APP_DIR }}/tienda
+      - name: Bandit (bloquea severidad alta)
+        run: bandit -r ${{ env.APP_DIR }}/tienda -lll -iii
+      - name: Publicar hallazgos en la pestaña Security
+        if: always() && hashFiles('semgrep.sarif') != ''
+        uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: semgrep.sarif
+          category: semgrep
+
+  sca:
+    name: SCA (dependencias con pip-audit)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - run: pip install pip-audit
+      - run: pip-audit -r ${{ env.APP_DIR }}/requirements.txt --strict --desc
+
+  sonarqube:
+    name: SonarQube Cloud (opcional)
+    if: ${{ vars.SONAR_ENABLED == 'true' }}
+    needs: calidad-y-pruebas
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          name: reportes-pruebas
+          path: ${{ env.APP_DIR }}
+      - uses: SonarSource/sonarqube-scan-action@v8
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+
+  revision-ia:
+    name: Revisión del PR por el Agente Security (LLM)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+      models: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - run: pip install -r requirements.txt
+      - name: Revisar diferencias y comentar
+        env:
+          LLM_PROVIDER: ${{ vars.LLM_PROVIDER || 'github' }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          BASE_REF: ${{ github.base_ref }}
+        run: python -m agents.review_pr
+
+  construir-y-escanear-imagen:
+    name: Build Docker + Trivy
+    needs: [calidad-y-pruebas, pruebas-agentes, sast, sca]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Construir imagen
+        run: docker build -t tienda:${{ github.sha }} ${{ env.APP_DIR }}
+      - name: Escanear imagen (falla con vulnerabilidades CRITICAL corregibles)
+        run: |
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:latest image \
+            --severity CRITICAL --ignore-unfixed --exit-code 1 tienda:${{ github.sha }}
+      - name: Guardar imagen para los siguientes jobs
+        run: docker save tienda:${{ github.sha }} -o imagen.tar
+      - uses: actions/upload-artifact@v4
+        with:
+          name: imagen
+          path: imagen.tar
+          retention-days: 1
+
+  dast-staging:
+    name: Staging efímero + DAST (OWASP ZAP)
+    needs: construir-y-escanear-imagen
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: imagen
+      - run: docker load -i imagen.tar
+      - name: Levantar la aplicación (staging)
+        run: |
+          docker run -d --name tienda -p 8000:8000 -e TIENDA_ADMIN_TOKEN=staging-${{ github.run_id }} tienda:${{ github.sha }}
+          for i in $(seq 1 30); do curl -fsS http://localhost:8000/health && break; sleep 2; done
+      - name: Pruebas de humo
+        run: |
+          curl -fsS http://localhost:8000/products
+          curl -fsS http://localhost:8000/metrics | grep tienda_http_requests_total
+      - name: OWASP ZAP (escaneo de API a partir de OpenAPI)
+        run: |
+          mkdir -p zap && chmod 777 zap
+          docker run --rm --network host -v "$PWD/zap:/zap/wrk:rw" ghcr.io/zaproxy/zaproxy:stable \
+            zap-api-scan.py -t http://localhost:8000/openapi.json -f openapi -r zap-reporte.html -J zap-reporte.json -I
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: reporte-zap
+          path: zap/
+
+  desplegar-produccion:
+    name: Despliegue a producción
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    needs: dast-staging
+    runs-on: ubuntu-latest
+    environment: produccion   # Settings → Environments → produccion → Required reviewers = aprobación humana
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: imagen
+      - run: docker load -i imagen.tar
+      - name: Publicar imagen en GitHub Container Registry
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
+          IMAGE_LC=$(echo "$IMAGE" | tr '[:upper:]' '[:lower:]')
+          docker tag tienda:${{ github.sha }} $IMAGE_LC:${{ github.sha }}
+          docker tag tienda:${{ github.sha }} $IMAGE_LC:latest
+          docker push $IMAGE_LC:${{ github.sha }}
+          docker push $IMAGE_LC:latest
+      - name: Desplegar (hook del proveedor o simulado)
+        env:
+          DEPLOY_HOOK: ${{ secrets.DEPLOY_HOOK_URL }}
+        run: |
+          if [ -n "$DEPLOY_HOOK" ]; then curl -fsS -X POST "$DEPLOY_HOOK"; \
+          else echo "Sin DEPLOY_HOOK_URL: la imagen quedó publicada en GHCR (despliegue simulado)."; fi

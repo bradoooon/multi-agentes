@@ -1,0 +1,28 @@
+# Entorno local completo: aplicación + Prometheus + Grafana
+#   docker compose up -d --build
+#   App: http://localhost:8000/docs · Prometheus: http://localhost:9090 · Grafana: http://localhost:3000 (admin/admin)
+services:
+  tienda:
+    build: ./app
+    ports: ["8000:8000"]
+    environment:
+      TIENDA_ADMIN_TOKEN: ${TIENDA_ADMIN_TOKEN:-cambia-este-valor}
+    read_only: true
+    security_opt: ["no-new-privileges:true"]
+
+  prometheus:
+    image: prom/prometheus:v3.1.0
+    ports: ["9090:9090"]
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./monitoring/alertas.yml:/etc/prometheus/alertas.yml:ro
+    depends_on: [tienda]
+
+  grafana:
+    image: grafana/grafana:11.4.0
+    ports: ["3000:3000"]
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:-admin}
+    volumes:
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+    depends_on: [prometheus]

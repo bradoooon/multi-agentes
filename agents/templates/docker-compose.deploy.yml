@@ -1,0 +1,12 @@
+# Generado por el Agente DevOps
+services:
+  tienda:
+    image: {{IMAGE}}
+    ports:
+      - "8000:8000"
+    environment:
+      TIENDA_ADMIN_TOKEN: ${TIENDA_ADMIN_TOKEN:?define TIENDA_ADMIN_TOKEN}
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
