@@ -155,7 +155,7 @@ Los modelos pequeños a veces devuelven JSON inválido; si pasa, usa un modelo m
 ### Opción C — Gemini, Groq, OpenAI o Anthropic
 
 ```
-LLM_PROVIDER=gemini      # GEMINI_API_KEY=...     modelo por defecto: gemini-2.5-flash
+LLM_PROVIDER=gemini      # GEMINI_API_KEY=...     modelo por defecto: gemini-4-hydrogen
 LLM_PROVIDER=groq        # GROQ_API_KEY=...       modelo por defecto: llama-3.3-70b-versatile
 LLM_PROVIDER=openai      # OPENAI_API_KEY=...     modelo por defecto: gpt-4o-mini
 LLM_PROVIDER=anthropic   # ANTHROPIC_API_KEY=...  indica LLM_MODEL con el modelo que uses

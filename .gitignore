@@ -8,3 +8,4 @@ runs/
 coverage.json
 coverage.xml
 junit.xml
+.env.example

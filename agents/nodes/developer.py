@@ -32,6 +32,8 @@ def developer_node(state: dict) -> dict:
             )
             answer = get_llm().complete_json(prompts.DEVELOPER, prompt)
             files, notes = answer.get("files", {}), answer.get("notas", "")
+            # Filtrar archivos fuera del prefijo permitido (el LLM a veces incluye tests)
+            files = {k: v for k, v in files.items() if k.startswith("tienda/")}
 
         written = [safe_write(workdir, path, content, ("tienda/",)) for path, content in files.items()]
         for path in written:

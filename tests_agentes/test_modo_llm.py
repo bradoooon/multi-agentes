@@ -50,6 +50,42 @@ def test_flujo_completo_con_llm(llm_simulado):
 def test_extract_json_tolera_texto_extra():
     assert extract_json('Claro, aquí está:\n```json\n{"a": 1}\n```') == {"a": 1}
     assert extract_json('[1, 2]') == [1, 2]
+    assert extract_json('```json\n{"code": "```py\\nx=1\\n```"}\n```') == {"code": "```py\nx=1\n```"}
+    assert extract_json('{"code": "linea1\nlinea2"}') == {"code": "linea1\nlinea2"}
+
+
+def test_extract_json_repara_saltos_de_linea_literales():
+    # Simula lo que Gemini devuelve: JSON con saltos de línea literales dentro de strings
+    raw = '{"files": {"app.py": "import os\nprint(1)\n"}, "notas": "ok"}'
+    result = extract_json(raw)
+    assert result["files"]["app.py"] == "import os\nprint(1)\n"
+    assert result["notas"] == "ok"
+
+
+def test_complete_json_reintenta_si_falla_el_primer_intento(monkeypatch):
+    monkeypatch.setattr(settings, "llm_provider", "gemini")
+    monkeypatch.setenv("GEMINI_API_KEY", "AIza-prueba")
+    client = LLMClient()
+    respuestas = iter(["no es json", '{"ok": true}'])
+    monkeypatch.setattr(client, "complete", lambda system, user: next(respuestas))
+    assert client.complete_json("sys", "usr") == {"ok": True}
+
+
+def test_complete_json_activa_response_format(monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(settings, "llm_provider", "gemini")
+    monkeypatch.setenv("GEMINI_API_KEY", "AIza-prueba")
+    client = LLMClient()
+    capturado = {}
+
+    def fake_create(**kwargs):
+        capturado.update(kwargs)
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content='{"ok": true}'))])
+
+    monkeypatch.setattr(client._client.chat.completions, "create", fake_create)
+    assert client.complete_json("sys", "usr") == {"ok": True}
+    assert capturado["response_format"] == {"type": "json_object"}
 
 
 def test_proveedor_gemini_configura_cliente_openai_compatible(monkeypatch):
@@ -57,7 +93,7 @@ def test_proveedor_gemini_configura_cliente_openai_compatible(monkeypatch):
     monkeypatch.setattr(settings, "llm_model", "")
     monkeypatch.setenv("GEMINI_API_KEY", "AIza-prueba")
     client = LLMClient()
-    assert client.model == "gemini-2.5-flash"
+    assert client.model == "gemini-4-hydrogen"
     assert "generativelanguage.googleapis.com" in str(client._client.base_url)
 
 

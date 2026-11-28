@@ -5,9 +5,11 @@ anthropic>=0.40       # opcional: Claude
 python-dotenv>=1.0
 rich>=13.7
 pyyaml>=6.0
+
 # Herramientas que usan los agentes Tester y Security
 pytest>=8.3
 pytest-cov>=6.0
 pip-audit>=2.7
+
 # Dependencias de la aplicación objetivo (los agentes ejecutan sus pruebas)
 -r app/requirements-dev.txt
